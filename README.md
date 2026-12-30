@@ -2,9 +2,11 @@
 
 Three release speeds, one throwing technique. At 2 m the axes have turned **181.9°, 179.7° and 179.6°**.
 
-[**Run the simulation**](https://grammercy.github.io/axeThrower/) · [Download the offline ZIP](https://github.com/Grammercy/axeThrower/archive/refs/heads/gh-pages.zip) · [8-second preview](https://grammercy.github.io/axeThrower/exports/time-distance.mp4) · [31-second film with sound](https://grammercy.github.io/axeThrower/exports/axe-throw.mp4)
+[**Download the simulation**](https://github.com/Grammercy/axeThrower/archive/refs/heads/gh-pages.zip) · [8-second preview](https://github.com/Grammercy/axeThrower/raw/refs/heads/main/exports/time-distance.mp4) · [31-second film with sound](https://github.com/Grammercy/axeThrower/raw/refs/heads/main/exports/axe-throw.mp4)
 
-[![Three wireframe throwers with the axes lined up at two metres at 8, 12 and 16 m/s](assets/overview.png)](https://grammercy.github.io/axeThrower/)
+Extract the ZIP and open `index.html` in a browser. Both films are in `exports/`.
+
+![Three wireframe throwers with the axes lined up at two metres at 8, 12 and 16 m/s](assets/overview.png)
 
 Three throwers share a release line. Each has a 4 m lane and a target centred 1.58 m above the ground. On wide screens **Overview** looks across the throwing arms from 14° off a direct side view and 11.6° above horizontal. The throwers, trajectories and instruments use the same speed scale. Equal speeds have the same colour.
 
@@ -73,9 +75,7 @@ The clock reads zero at release. Playback starts at 0.2×. Changing playback spe
 
 ## Build and verify
 
-For offline playback, extract the ZIP and open `index.html`. It embeds the compiled Wasm, skinned mesh, Paper Mono and synthesis engine. Both films are in `exports/`.
-
-To run the source locally, install the dependencies and start Vite.
+The offline app embeds the compiled Wasm, skinned mesh, Paper Mono and synthesis engine. To run the source locally, install the dependencies and start Vite.
 
 ```sh
 npm ci
