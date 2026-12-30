@@ -2,7 +2,7 @@
 
 Three release speeds, one throwing technique. At 2 m the axes have turned **181.9°, 179.7° and 179.6°**.
 
-[**Run the simulation**](https://grammercy.github.io/axeThrower/) · [Download the offline HTML](https://github.com/Grammercy/axeThrower/raw/refs/heads/main/exports/axe-throw.html) · [8-second preview](https://grammercy.github.io/axeThrower/exports/time-distance.mp4) · [31-second film with sound](https://grammercy.github.io/axeThrower/exports/axe-throw.mp4)
+[**Run the simulation**](https://grammercy.github.io/axeThrower/) · [Download the offline ZIP](https://github.com/Grammercy/axeThrower/archive/refs/heads/gh-pages.zip) · [8-second preview](https://grammercy.github.io/axeThrower/exports/time-distance.mp4) · [31-second film with sound](https://grammercy.github.io/axeThrower/exports/axe-throw.mp4)
 
 [![Three wireframe throwers with the axes lined up at two metres at 8, 12 and 16 m/s](assets/overview.png)](https://grammercy.github.io/axeThrower/)
 
@@ -73,7 +73,9 @@ The clock reads zero at release. Playback starts at 0.2×. Changing playback spe
 
 ## Build and verify
 
-The repository includes the compiled Wasm and the skinned mesh. The standalone HTML embeds the code, graphics, Paper Mono and synthesis engine. No server or network connection is needed for playback.
+For offline playback, extract the ZIP and open `index.html`. It embeds the compiled Wasm, skinned mesh, Paper Mono and synthesis engine. Both films are in `exports/`.
+
+To run the source locally, install the dependencies and start Vite.
 
 ```sh
 npm ci
