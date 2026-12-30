@@ -1,0 +1,90 @@
+/// Release angle that lands the first contact of the actual mesh on the bullseye.
+namespace flight
+
+/// Stop once the first contact is this close to the bullseye, in metres.
+priv const AIM_TOLERANCE: f64 = 0.00001
+/// Stop once the angles on either side of the bullseye are this close, in degrees.
+priv const AIM_WIDTH: f64 = 0.0001
+
+/// One trial release and where it first lands.
+@derive(Copy)
+priv struct Trial {
+    angle: f64
+    /// Height of the first board contact above the bullseye. A floor strike reports its own point,
+    /// and a miss the centre of mass at the target plane, so the sign still says which way to turn.
+    error: f64
+    board: bool
+}
+
+/// Low release angle, in degrees, whose centre of mass passes `rise` metres above release at
+/// `distance`, or NaN when the throw cannot reach it.
+priv fn launch_angle(speed: f64, distance: f64, rise: f64) -> f64 {
+    let k = 0.5 * GRAVITY * distance * distance / (speed * speed)
+    let root = distance * distance - 4.0 * k * (k + rise)
+    if root < 0.0 { return std.f64.NAN }
+    std.f64.atan(2.0 * (k + rise) / (distance + std.f64.sqrt(root))) * 180.0 / std.f64.PI
+}
+
+/// Metres the centre of mass rises at the target plane per degree of extra release angle.
+priv fn lift(speed: f64, distance: f64, angle: f64) -> f64 {
+    let (sin, cos) = std.f64.sin_cos(angle * std.f64.PI / 180.0)
+    (distance - GRAVITY * distance * distance * sin / (cos * speed * speed)) / (cos * cos) * std.f64.PI / 180.0
+}
+
+priv fn Hull.trial(h: Hull, speed: Speed, distance: Distance, grip: Grip, spin: Spin, angle: f64) -> Trial {
+    let s = Throw.new(speed, distance, Degrees(angle), grip, spin).at(Fraction(0.0))
+    match h.strike(s, distance) {
+        .Some(hit) => Trial { angle, error: hit.point.y - BOARD_HEIGHT, board: hit.point.y > 0.0 },
+        .None => Trial { angle, error: s.height_at_target - BOARD_HEIGHT, board: false },
+    }
+}
+
+/// Secant steps on the height of the first board contact, kept inside the bracket of angles that
+/// land low and high. A step that leaves the bracket, follows a trial off the board or fails to
+/// halve the error bisects instead, so a jump between the blade and handle landing first still converges.
+priv fn Hull.aim(h: Hull, speed: Speed, distance: Distance, grip: Grip, spin: Spin) -> f64 {
+    let guess = launch_angle(speed, distance, BOARD_HEIGHT - h.rise - HAND_HEIGHT - grip)
+    let lo = LOWEST_ANGLE
+    let hi = HIGHEST_ANGLE
+    let angle = if guess.is_nan() { hi } else { std.f64.clamp(guess, lo, hi) }
+    let best: Option<Trial> = .None
+    let last: Option<Trial> = .None
+    for _ in 0..64u64 {
+        let t = h.trial(speed, distance, grip, spin, angle)
+        let closer = match best {
+            .Some(b) => std.f64.abs(t.error) < std.f64.abs(b.error),
+            .None => true,
+        }
+        if t.board && closer { best = .Some(t) }
+        if t.board && std.f64.abs(t.error) < AIM_TOLERANCE { break }
+        if t.error < 0.0 { lo = angle } else { hi = angle }
+        if hi - lo < AIM_WIDTH { break }
+        let halved = match last {
+            .Some(p) => std.f64.abs(t.error) < 0.5 * std.f64.abs(p.error),
+            .None => true,
+        }
+        let next = match last {
+            .Some(p) if p.board && p.error != t.error => angle - t.error * (t.angle - p.angle) / (t.error - p.error),
+            _ => angle - t.error / lift(speed, distance, angle),
+        }
+        angle = if t.board && halved && next > lo && next < hi { next } else { 0.5 * (lo + hi) }
+        last = .Some(t)
+    }
+    match best {
+        .Some(b) => b.angle,
+        .None => angle,
+    }
+}
+
+/// Low release angle, in degrees, whose first contact lands nearest the bullseye, or NaN for a bad argument.
+/// Contact only tests mesh vertices, so a blade landing can sit up to half the 23 mm gap between the two
+/// middle vertices of the bit away from centre. Where the handle and blade trade the first contact across
+/// the bullseye, the nearer side wins, which lands up to about 19 cm off at some ranges, grips and spins.
+@export("aim")
+pub fn aim(speed: f64, distance: f64, grip: f64, fixed_spin: f64) -> f64 {
+    let .Some(v) = Speed.check(speed) else { return std.f64.NAN }
+    let .Some(d) = Distance.check(distance) else { return std.f64.NAN }
+    let .Some(g) = Grip.check(grip) else { return std.f64.NAN }
+    let .Some(spin) = spin_mode(fixed_spin) else { return std.f64.NAN }
+    Hull.axe().aim(v, d, g, spin)
+}

@@ -1,0 +1,147 @@
+/// Closed-form flight of a spinning throwing axe from release to a vertical target plane.
+///
+/// There is no drag, so the centre of mass follows a parabola and the axe turns at a constant rate.
+/// Every value is read straight from elapsed time, so nothing drifts.
+namespace flight
+
+/// Grip centre at the end of the drive, in metres.
+pub const HAND_HEIGHT: f64 = 1.715
+pub const DEFAULT_GRIP: f64 = 0.265
+pub const RELEASE_HEIGHT: f64 = HAND_HEIGHT + DEFAULT_GRIP
+/// Horizontal grip travel per radian at release. The reference stroke is calibrated
+/// to one turn at 4 m. This is a property of this motion, not a human constant.
+pub const HAND_SWEEP: f64 = (4.0 / std.f64.TAU - DEFAULT_GRIP) / std.f64.cos(5.0 * std.f64.PI / 180.0)
+/// Gravitational acceleration, in m/s².
+pub const GRAVITY: f64 = 9.81
+/// Axe mass, in kilograms.
+pub const MASS: f64 = 0.80
+/// How many values `sample` writes.
+pub const SAMPLE_LEN: u64 = 14
+
+/// Release speed magnitude, in m/s.
+pub type Speed = f64 where self >= 8.0 && self <= 18.0
+/// Horizontal distance from release to the target plane, in metres.
+pub type Distance = f64 where self >= 2.0 && self <= 5.0
+/// Lowest and highest release angle, in degrees. Fast throws at short range aim down.
+pub const LOWEST_ANGLE: f64 = -30.0
+pub const HIGHEST_ANGLE: f64 = 30.0
+/// Release angle above horizontal, in degrees.
+pub type Degrees = f64 where self >= LOWEST_ANGLE && self <= HIGHEST_ANGLE
+/// Distance from the grip centre to the centre of mass in metres.
+pub type Grip = f64 where self >= 0.15 && self <= 0.30
+/// A positive, finite angular speed, in rad/s.
+pub type RadPerSec = f64 where self > 0.0 && self < std.f64.INFINITY
+/// Share of the time from release to the target plane.
+pub type Fraction = f64 where self >= 0.0 && self <= 1.0
+
+/// How fast the axe turns.
+@derive(Copy)
+pub enum Spin {
+    /// Retiming the same stroke preserves the grip travel per radian.
+    Linked
+    /// The same rate at every release speed.
+    Fixed { rate: RadPerSec }
+}
+
+/// A release, solved once for everything sampling needs.
+@derive(Copy)
+pub struct Throw {
+    priv origin_y: f64
+    priv vx: f64
+    priv vy: f64
+    priv omega: f64
+    priv total: f64
+}
+
+/// One instant of a throw, in SI units. Angles are clockwise from release, in radians.
+pub struct Sample {
+    pub elapsed: f64
+    pub total: f64
+    pub x: f64
+    pub height: f64
+    pub vx: f64
+    pub vy: f64
+    pub angular_speed: f64
+    pub angle: f64
+    pub total_angle: f64
+    pub height_at_target: f64
+    pub gravity_force: f64
+    pub radians_per_metre: f64
+    pub peak_time: f64
+    pub peak_height: f64
+}
+
+pub fn Throw.new(speed: Speed, distance: Distance, angle: Degrees, grip: Grip, spin: Spin) -> Throw {
+    let hand = release_tangent(speed, angle, grip, spin)
+    let vx = hand.x + grip * hand.turn
+    Throw { origin_y: HAND_HEIGHT + grip, vx, vy: hand.y, omega: hand.turn, total: distance / vx }
+}
+
+/// Centre-of-mass height `t` seconds after release.
+priv fn Throw.height(th: Throw, t: f64) -> f64 {
+    th.origin_y + th.vy * t - 0.5 * GRAVITY * t * t
+}
+
+/// The throw at `fraction` of its time to the target plane. The peak is the highest point
+/// reached before the target, so it is the target itself when the apex lies beyond it
+/// and the release itself when the axe leaves the hand moving down.
+pub fn Throw.at(th: Throw, fraction: Fraction) -> Sample {
+    let t = fraction * th.total
+    let peak_time = std.f64.clamp(th.vy / GRAVITY, 0.0, th.total)
+    Sample {
+        elapsed: t
+        total: th.total
+        x: th.vx * t
+        height: th.height(t)
+        vx: th.vx
+        vy: th.vy - GRAVITY * t
+        angular_speed: th.omega
+        angle: th.omega * t
+        total_angle: th.omega * th.total
+        height_at_target: th.height(th.total)
+        gravity_force: MASS * GRAVITY
+        radians_per_metre: th.omega / th.vx
+        peak_time
+        peak_height: th.height(peak_time)
+    }
+}
+
+fn spin_mode(fixed_spin: f64) -> Option<Spin> {
+    if fixed_spin == 0.0 { return .Some(.Linked) }
+    .Some(.Fixed(RadPerSec.check(fixed_spin)?))
+}
+
+fn release(speed: f64, distance: f64, angle_deg: f64, grip: f64, fixed_spin: f64) -> Option<Throw> {
+    .Some(Throw.new(Speed.check(speed)?, Distance.check(distance)?, Degrees.check(angle_deg)?, Grip.check(grip)?, spin_mode(fixed_spin)?))
+}
+
+priv fn parse(speed: f64, distance: f64, angle_deg: f64, grip: f64, fixed_spin: f64, fraction: f64, travel: f64) -> Option<Sample> {
+    let th = release(speed, distance, angle_deg, grip, fixed_spin)?
+    if !(travel > 0.0 && travel <= distance + 0.5) { return .None }
+    th.total = travel / th.vx
+    .Some(th.at(Fraction.check(fraction)?))
+}
+
+/// Writes the sample as `[elapsed, total, x, height, vx, vy, angular_speed, angle, total_angle,
+/// height_at_target, gravity_force, radians_per_metre, peak_time, peak_height]` into `out[0..14]`.
+/// A bad argument or an `out` shorter than `SAMPLE_LEN` fills all of `out` with NaN instead.
+@export("sample")
+pub fn sample(speed: f64, distance: f64, angle_deg: f64, grip: f64, fixed_spin: f64, fraction: f64, mut out: [f64]) {
+    snapshot(speed, distance, angle_deg, grip, fixed_spin, fraction, distance, mut out)
+}
+
+/// Sample a flight that stops at the first contact instead of at the reference distance.
+@export("snapshot")
+pub fn snapshot(speed: f64, distance: f64, angle_deg: f64, grip: f64, fixed_spin: f64, fraction: f64, travel: f64, mut out: [f64]) {
+    let parsed: Option<Sample> = if out.len() < SAMPLE_LEN { .None } else { parse(speed, distance, angle_deg, grip, fixed_spin, fraction, travel) }
+    let .Some(s) = parsed else {
+        for x in mut out { x = std.f64.NAN }
+        return
+    }
+    let values: [f64; 14] = [
+        s.elapsed, s.total, s.x, s.height, s.vx, s.vy, s.angular_speed,
+        s.angle, s.total_angle, s.height_at_target, s.gravity_force, s.radians_per_metre,
+        s.peak_time, s.peak_height,
+    ]
+    for i in 0..SAMPLE_LEN { out[i] = values[i] }
+}

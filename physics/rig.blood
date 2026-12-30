@@ -1,0 +1,110 @@
+namespace flight
+
+fn ease(t: f64) -> f64 {
+    t * t * t * (10.0 + t * (6.0 * t - 15.0))
+}
+
+priv fn accelerate(t: f64) -> f64 {
+    t * t * t * t * (2.5 + t * (t - 3.0))
+}
+
+priv fn travel(t: f64, start: f64, stop: f64) -> f64 {
+    let length = 1.0 - 0.5 * (start + stop)
+    if t < start { return start * accelerate(t / start) / length }
+    if t > 1.0 - stop { return 1.0 - stop * accelerate((1.0 - t) / stop) / length }
+    (t - 0.5 * start) / length
+}
+
+priv fn zoom_between(a: f64, b: f64, u: f64) -> f64 {
+    if a == 0.0 || b == 0.0 { return a + (b - a) * u }
+    a * std.f64.pow(b / a, u)
+}
+
+/// Move the boom pivot between subjects and swing the eye around it. The
+/// perspective coefficient is the reciprocal of the arm length in metres.
+/// Extending the arm changes both scale and parallax at the same focal length.
+@export("boom")
+pub fn boom(phase: f64, across: f64,
+    yaw0: f64, pitch0: f64, inverse0: f64, scale0: f64,
+    yaw1: f64, pitch1: f64, inverse1: f64, scale1: f64, mut out: [f64]) {
+    if out.len() < 5 { return }
+    let u = travel(std.f64.clamp(phase, 0.0, 1.0), 0.4, 0.4)
+    let arc = 4.0 * u * (1.0 - u)
+    let (s, c) = std.f64.sin_cos(yaw1 - yaw0)
+    let turn = std.f64.atan2(s, c)
+    let inverse = zoom_between(inverse0, inverse1, u)
+    let sweep = std.f64.atan(across * inverse)
+    let reach = 1.0 + 0.42 * across * arc * inverse
+    let rise = if inverse0 * inverse1 > 0.0 { 0.075 + 0.06 * sweep } else { 0.0 }
+    out[0] = u
+    out[1] = yaw0 + turn * u + 0.33 * sweep * arc
+    out[2] = std.f64.min(std.f64.PI * 0.5, pitch0 + (pitch1 - pitch0) * u + rise * arc)
+    out[3] = inverse / reach
+    out[4] = zoom_between(scale0, scale1, u) / reach
+}
+
+/// Begin on the thrower, arc out to clear the backswing, then move in
+/// beside the throwing arm. The pivot follows the axe through contact.
+@export("track")
+pub fn track(distance: f64, height: f64, fraction: f64, mut out: [f64]) {
+    if out.len() < 5 { return }
+    let pre = std.f64.clamp(fraction + 1.0, 0.0, 1.0)
+    let back = std.f64.sin(std.f64.PI * pre)
+    let wind = back * back
+    let ready = 1.0 - ease(pre)
+    let t = std.f64.clamp(fraction, 0.0, 1.0)
+    let dolly = travel(t, 0.31, 0.23)
+    let pan = travel(t, 0.215, 0.17)
+    let bend = std.f64.sin(std.f64.PI * dolly)
+    let arc = bend * bend
+    let close = ease(std.f64.min(1.0, t * 1.68))
+    let aim = ease(std.f64.min(1.0, t * 1.86))
+    let settle = ease(std.f64.clamp((t - 0.64) / 0.36, 0.0, 1.0))
+    let mark = 0.42 - 0.41 * wind - 0.78 * ready
+    out[0] = mark + (distance + 0.03 - mark) * pan
+    out[1] = (1.566 - 0.06 * wind - 0.386 * ready) * (1.0 - aim) + (height - 0.09 * (1.0 - settle)) * aim
+    out[2] = 0.80 - 0.24 * wind - 0.19 * ready - 0.08 * dolly - 0.41 * arc
+    // At short range the contact shot can cross the next thrower's head.
+    let lift = 0.14 * std.f64.max(0.0, 3.0 - distance) * settle
+    out[3] = 0.21 + 0.09 * wind + 0.055 * ready - 0.09 * dolly - 0.07 * arc + lift
+    out[4] = 3.16 + 0.79 * wind + 2.04 * ready - 0.96 * close + 0.36 * dolly
+}
+
+test "a dolly starts and settles at rest without reversing" {
+    let last = 0.0f64
+    for i in 0..=1000u64 {
+        let t = i.to_f64() / 1000.0
+        let along = travel(t, 0.2, 0.24)
+        assert along >= last && along <= 1.0
+        last = along
+    }
+    assert last == 1.0
+    assert travel(0.001, 0.2, 0.24) < 1e-8
+    assert travel(0.999, 0.2, 0.24) > 1.0 - 1e-8
+}
+
+test "the boom swings towards profile in flight and opens up to show the target" {
+    let data: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    track(4.0, 1.7, 0.5, mut data)
+    assert data[2] < 0.40 && data[2] > 0.30
+    assert data[3] > 0.06 && data[4] > 2.0
+    let radius = data[4]
+    track(4.0, 1.5, 1.0, mut data)
+    assert std.f64.abs(data[0] - 4.03) < 1e-9 && data[2] > 0.6 && data[4] > radius
+}
+
+test "changing lanes swings and extends the arm at fixed focal length" {
+    let data: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    boom(0.5, 4.0, 0.4, 0.2, 0.25, 200.0, 0.4, 0.2, 0.25, 200.0, mut data)
+    assert std.f64.abs(data[0] - 0.5) < 1e-8
+    assert data[1] > 0.4 && data[2] > 0.2
+    assert data[3] < 0.25 && data[4] < 200.0
+    assert std.f64.abs(data[4] / data[3] - 800.0) < 1e-8
+}
+
+test "the boom takes the short arc from a manual orbit and accepts an orthographic endpoint" {
+    let data: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    boom(0.5, 0.0, std.f64.TAU - 0.1, 0.0, 0.0, 100.0, 0.1, 0.0, 0.2, 400.0, mut data)
+    assert std.f64.abs(data[1] - std.f64.TAU) < 1e-8
+    assert std.f64.abs(data[3] - 0.1) < 1e-8 && std.f64.abs(data[4] - 200.0) < 1e-8
+}

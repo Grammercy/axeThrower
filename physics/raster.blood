@@ -1,0 +1,194 @@
+namespace flight
+
+@derive(Copy)
+priv struct Screen {
+    width: u64
+    height: u64
+    ratio: f64
+    tint: u32
+    material: u32
+}
+
+@derive(Copy)
+priv struct Pixel {
+    x: f64
+    y: f64
+    z: f64
+    w: f64
+}
+
+priv fn from_triplet(data: [f32], i: u64) -> Point {
+    xyz(data[i].to_f64(), data[i+1].to_f64(), data[i+2].to_f64())
+}
+
+priv fn Screen.vertex(s: Screen, matrix: [f32], data: [f32], i: u64, skin: [f32]) -> Pixel {
+    let p = if skin.len() > 0 {
+        from_triplet(skin, 4 * data[i].to_u64())
+    } else { from_triplet(data, i) }
+    let clip: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for j in 0..4u64 {
+        clip[j] = matrix[j].to_f64() * p.x + matrix[j+4].to_f64() * p.y + matrix[j+8].to_f64() * p.z + matrix[j+12].to_f64()
+    }
+    let w = std.f64.max(clip[3], 0.026)
+    Pixel {
+        x: (1.0 + clip[0]/w) * 0.5 * s.width.to_f64()
+        y: (1.0 - clip[1]/w) * 0.5 * s.height.to_f64()
+        z: clip[2]/w
+        w: clip[3]
+    }
+}
+
+priv fn edge(a: Pixel, b: Pixel, x: f64, y: f64) -> f64 {
+    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+}
+
+priv fn channel(x: f64) -> u32 {
+    (255.0 * std.f64.clamp(x, 0.0, 1.0) + 0.5).to_u32()
+}
+
+priv fn ink(c: Point) -> u32 {
+    0xff000000 | channel(c.x) | (channel(c.y) << 8) | (channel(c.z) << 16)
+}
+
+priv fn coat(base: u32, color: u32, alpha: f64) -> u32 {
+    let t = (std.f64.min(1.0,alpha) * 256.0).to_u32()
+    let u = 256 - t
+    let rb = ((base & 0xff00ff) * u + (color & 0xff00ff) * t) >> 8
+    let green = ((base & 0xff00) * u + (color & 0xff00) * t) >> 8
+    0xff000000 | (rb & 0xff00ff) | (green & 0xff00)
+}
+
+priv fn bound(value: f64, limit: u64) -> u64 {
+    std.f64.clamp(value,0.0,limit.to_f64()).to_u64()
+}
+
+priv fn Screen.surface(s: Screen, a: Pixel, b: Pixel, c: Pixel, mut depth: [f32]) {
+    if c.w < 0.026 { return }
+    let area = edge(a,b,c.x,c.y)
+    if std.f64.abs(area) < 0.0001 { return }
+    let x0 = bound(std.f64.min(a.x,std.f64.min(b.x,c.x)),s.width)
+    let x1 = bound(std.f64.max(a.x,std.f64.max(b.x,c.x))+1.0,s.width)
+    let y0 = bound(std.f64.min(a.y,std.f64.min(b.y,c.y)),s.height)
+    let y1 = bound(std.f64.max(a.y,std.f64.max(b.y,c.y))+1.0,s.height)
+    if x0 >= x1 || y0 >= y1 { return }
+    let inv = 1.0 / area
+    for y in y0..y1 {
+        let py = y.to_f64()+0.5
+        for x in x0..x1 {
+            let px = x.to_f64()+0.5
+            let u = edge(b,c,px,py) * inv
+            let v = edge(c,a,px,py) * inv
+            if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+            let z = (c.z + (a.z - c.z)*u + (b.z - c.z)*v).to_f32()
+            let i = y*s.width+x
+            if z <= depth[i] {
+                depth[i] = z
+            }
+        }
+    }
+}
+
+priv fn Screen.stroke_edge(s: Screen, a: Pixel, b: Pixel, tint: Point, weight: f64, alpha: f64, rim: bool, pen: f64, mut rgba: [u32], depth: [f32]) {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let len2 = dx*dx + dy*dy
+    if len2 < 0.0001 { return }
+    let body = s.material == 2
+    let border = if body { 1.13 } else { 1.32 }
+    let stroke = if rim { std.f64.max(weight,border) } else { weight }
+    let r = 0.5 * s.ratio * stroke * pen
+    let glow = rim && !body
+    let extent = r + (if glow { 3.1*s.ratio } else { 0.69 })
+    let x0 = bound(std.f64.min(a.x,b.x)-extent,s.width)
+    let x1 = bound(std.f64.max(a.x,b.x)+extent+1.0,s.width)
+    let y0 = bound(std.f64.min(a.y,b.y)-extent,s.height)
+    let y1 = bound(std.f64.max(a.y,b.y)+extent+1.0,s.height)
+    if x0 >= x1 || y0 >= y1 { return }
+    let color = if body {
+        let glow = if rim { 0.12 } else { 0.0 }
+        let k = (1.0 - glow) / 255.0
+        ink(xyz(glow + k * (s.tint >> 16).to_f64(), glow + k * ((s.tint >> 8) & 255).to_f64(), glow + k * (s.tint & 255).to_f64()))
+    } else if rim {
+        ink(xyz(1.0,0.936,0.68))
+    } else { ink(tint) }
+    let opacity = alpha * std.f64.clamp(1.63 - 0.285*(a.w+b.w),0.46,1.0)
+    let inv = 1.0 / len2
+    let slope = if std.f64.abs(dy) > 0.0001 { dx / dy } else { 0.0 }
+    let span = extent * std.f64.sqrt(1.0 + slope*slope)
+    for y in y0..y1 {
+        let py = y.to_f64()+0.5-a.y
+        let start = x0
+        let stop = x1
+        if len2 > 400.0 && std.f64.abs(dy) > 1.0 {
+            let here = a.x + slope*py
+            start = std.num.max(x0,bound(here-span,s.width))
+            stop = std.num.min(x1,bound(here+span+1.0,s.width))
+        }
+        for x in start..stop {
+            let px = x.to_f64()+0.5-a.x
+            let t = std.f64.clamp((px*dx+py*dy)*inv,0.0,1.0)
+            let i = y*s.width+x
+            if a.z + (b.z-a.z)*t > depth[i].to_f64()+0.000018 { continue }
+            let u = px-dx*t
+            let v = py-dy*t
+            let excess = std.f64.sqrt(u*u+v*v) - r
+            let amount = std.f64.clamp(0.56-excess,0.0,1.0) * std.f64.min(1.0,2.0*r)
+            if glow && excess > 0.0 {
+                let f = 1.0 + 0.61*excess/s.ratio
+                amount = std.f64.max(amount,0.17/(f*f))
+            }
+            if amount>0.0 { rgba[i] = coat(rgba[i],color,amount*opacity) }
+        }
+    }
+}
+
+@export("raster")
+pub fn raster(width: u32, height: u32, ratio: f64, tint: u32, material: u32, wires: u32, opacity: f64, pen: f64,
+    matrix: [f32], data: [f32], skin: [f32], mut rgba: [u32], mut depth: [f32]) {
+    let s = Screen { width: width.to_u64(), height: height.to_u64(), ratio, tint, material }
+    if s.width*s.height > rgba.len() || s.width*s.height > depth.len() || matrix.len()<16 { return }
+    let stride = if wires == 0 { 9u64 } else { 17u64 }
+    for n in 0..(data.len()/stride) {
+        let i = n*stride
+        let a = s.vertex(matrix,data,i,skin)
+        let b = s.vertex(matrix,data,i+3,skin)
+        if a.w < 0.026 || b.w < 0.026 { continue }
+        if wires == 0 {
+            let c = s.vertex(matrix,data,i+6,skin)
+            s.surface(a,b,c,mut depth)
+        } else {
+            let rim = false
+            if material == 1 || material == 2 {
+                let c = s.vertex(matrix,data,i+6,skin)
+                let d = s.vertex(matrix,data,i+9,skin)
+                rim = edge(a,b,c.x,c.y)*edge(a,b,d.x,d.y) > 0.0001
+            }
+            let weight = data[i+16].to_f64()
+            let ink_alpha = if rim { 1.0 } else { data[i+15].to_f64() }
+            s.stroke_edge(a,b,from_triplet(data,i+12),weight,ink_alpha*opacity,rim,pen,mut rgba,depth)
+        }
+    }
+}
+
+test "occluding faces hide rear wires and leave the pixels untouched" {
+    let s = Screen { width: 3, height: 3, ratio: 1.0, tint: 0xffffff, material: 0 }
+    let pixels: [u32; 9] = [0,0,0,0,0,0,0,0,0]
+    let depth: [f32; 9] = [1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]
+    let a = Pixel { x: 0.0, y: 0.0, z: 0.125, w: 1.0 }
+    let b = Pixel { x: 3.0, y: 0.0, z: 0.125, w: 1.0 }
+    let c = Pixel { x: 0.0, y: 3.0, z: 0.125, w: 1.0 }
+    let line_a = Pixel { x: 0.0, y: 0.5, z: 0.25, w: 1.0 }
+    let line_b = Pixel { x: 3.0, y: 0.5, z: 0.25, w: 1.0 }
+    let blue = xyz(0.0,0.0,1.0)
+    s.surface(a,b,c,mut depth)
+    assert pixels[0] == 0
+    assert depth[0] == 0.125
+    assert depth[8] == 1.0
+    s.stroke_edge(line_a,line_b,blue,1.0,1.0,false,1.0,mut pixels,depth)
+    assert pixels[0] == 0
+    assert pixels[8] == 0
+    line_a.z = 0.10
+    line_b.z = 0.10
+    s.stroke_edge(line_a,line_b,blue,1.0,1.0,false,1.0,mut pixels,depth)
+    assert pixels[0] == ink(blue)
+}

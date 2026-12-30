@@ -1,0 +1,108 @@
+namespace flight
+
+const BOARD_RADIUS: f64 = 0.610
+const BOARD_DEPTH: f64 = 0.096
+const BOARD_HEIGHT: f64 = 1.58
+
+struct Hull {
+    corners: Vec<Point>
+    lead: f64
+    /// Height above the centre of mass of the leading corner of the upright blade.
+    rise: f64
+}
+
+/// The first part of the swept axe to touch the board or floor.
+@derive(Copy)
+struct Strike {
+    travel: f64
+    point: Point
+}
+
+fn Hull.axe() -> Hull {
+    let mesh = Mesh.axe()
+    let corners = Vec.new<Point>()
+    let lead = 0.0f64
+    let rise = 0.0f64
+    for i in 0..(mesh.faces.len() / 15) {
+        for j in 0..4u64 {
+            let index = i * 15 + 3 + j * 3
+            let p = xyz(mesh.faces[index], mesh.faces[index + 1], mesh.faces[index + 2])
+            if p.z < -1e-8 { continue }
+            if p.x > lead {
+                lead = p.x
+                rise = p.y
+            }
+            corners.push(p)
+        }
+    }
+    Hull { corners, lead, rise }
+}
+
+priv fn Hull.touch(h: Hull, s: Sample, x: f64, board: f64) -> Option<Point> {
+    let time = x / s.vx
+    let height = s.height + time * (s.vy - 0.5 * GRAVITY * time)
+    let pose = Pose.new(xyz(x, height, 0.0), 1.0, s.angular_speed * time)
+    for point in h.corners {
+        let p = pose.world(point)
+        if p.y <= 0.0 { return .Some(p) }
+        if p.x < board || p.x > board + BOARD_DEPTH { continue }
+        let dy = p.y - BOARD_HEIGHT
+        if std.f64.abs(dy) <= BOARD_RADIUS && std.f64.abs(p.z) <= BOARD_RADIUS { return .Some(p) }
+    }
+    .None
+}
+
+/// Sweep the mesh along the flight until it first meets the board or the floor.
+/// A floor strike has a point at or below zero height.
+fn Hull.strike(h: Hull, s: Sample, distance: f64) -> Option<Strike> {
+    let board = distance + h.lead
+    let lo = 0.0f64
+    for i in 1..=120u64 {
+        let hi = if i <= 40 {
+            (distance - 0.5) * i.to_f64() / 40.0
+        } else {
+            distance - 0.5 + (0.5 + h.lead) * (i - 40).to_f64() / 80.0
+        }
+        if hi < distance - 0.5 && s.height + (hi / s.vx) * (s.vy - 0.5 * GRAVITY * hi / s.vx) > 0.4 {
+            lo = hi
+            continue
+        }
+        if h.touch(s, hi, board) is .Some(point) {
+            let hit = point
+            for _ in 0..26u64 {
+                let mid = 0.5 * (lo + hi)
+                if h.touch(s, mid, board) is .Some(at) {
+                    hi = mid
+                    hit = at
+                } else {
+                    lo = mid
+                }
+            }
+            let travel = if std.f64.abs(hi - distance) < 1e-8 { distance } else { hi }
+            return .Some(Strike { travel, point: hit })
+        }
+        lo = hi
+    }
+    .None
+}
+
+/// Distance starts at the forward edge of the upright blade. Check the swept mesh
+/// against the target and floor. A miss stops at the fixed-distance comparison plane.
+@export("contact")
+pub fn contact(speed: f64, distance: f64, angle_deg: f64, grip: f64, fixed_spin: f64, mut out: [f64]) -> u32 {
+    let .Some(th) = release(speed, distance, angle_deg, grip, fixed_spin) else { return 0 }
+    if out.len() < 7 { return 0 }
+    let hull = Hull.axe()
+    out[0] = distance + hull.lead
+    out[1] = hull.lead
+    out[2] = distance
+    out[3] = BOARD_RADIUS
+    if out.len() >= 8 { out[7] = BOARD_HEIGHT }
+    if out.len() >= 9 { out[8] = BOARD_DEPTH }
+    let .Some(hit) = hull.strike(th.at(Fraction(0.0)), distance) else { return 1 }
+    out[2] = hit.travel
+    out[4] = hit.point.x
+    out[5] = hit.point.y
+    out[6] = hit.point.z
+    if hit.point.y <= 0.0 { 3 } else { 2 }
+}

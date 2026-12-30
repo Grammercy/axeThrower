@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="Compare three overarm axe throws at different speeds, from wind-up to first contact.">
+  <link rel="icon" href="./assets/icon.svg?inline" type="image/svg+xml">
+  <title>Axe throwing</title>
+</head>
+<body>
+  <main id="lab" aria-label="Axe throwing">
+    <header>
+      <div id="controls" role="group" aria-label="Throw settings">
+        <div id="parameters"></div>
+        <button id="spin" aria-label="Lock spin" aria-pressed="false" title="Lock the spin rate">Spin <span id="spin-name">Linked</span><span id="spin-icon" data-icon="link"></span></button>
+        <button class="icon-button" id="reset" data-icon="reset" aria-label="Reset throw" title="Reset throw (R)"></button>
+      </div>
+      <output id="reversal" hidden></output>
+      <div class="tools">
+        <div class="dropdown" id="camera-control">
+          <button id="camera" aria-expanded="false" aria-controls="camera-menu" title="Camera (C)" aria-label="Camera">
+            <span id="camera-label">Overview</span><span data-icon="down"></span>
+          </button>
+          <div id="camera-menu" class="menu" hidden>
+            <button data-lens="wide" aria-pressed="true">Overview</button>
+            <button data-lens="track" title="Follow an axe. Click a dial to switch lanes.">Tracking</button>
+            <button data-lens="side">Side</button>
+            <button data-lens="overhead">Top</button>
+          </div>
+        </div>
+        <div class="dropdown" id="layers-control">
+          <button id="layers" class="icon-button" data-icon="layers" aria-label="Drawing layers" title="Drawing layers" aria-expanded="false" aria-controls="layers-menu"></button>
+          <div class="menu" id="layers-menu" hidden>
+            <label><input type="checkbox" name="path" checked>Trajectory</label>
+            <label><input type="checkbox" name="ghosts">Axe poses</label>
+            <label><input type="checkbox" name="joints" checked>Joints</label>
+            <label><input type="checkbox" name="vectors" checked>Vectors</label>
+            <label><input type="checkbox" name="floor" checked>Floor</label>
+            <label><input type="checkbox" name="dimensions" checked>Dimensions</label>
+          </div>
+        </div>
+        <button id="sound" class="icon-button" aria-label="Sound" aria-pressed="true" data-icon="volume" title="Mute sound (M)"></button>
+        <button id="expand" class="icon-button" aria-label="Full screen" title="Full screen (F)" data-icon="expand"></button>
+        <button id="guide" class="icon-button" data-icon="help" aria-label="Equations and controls" title="Equations and controls (?)"></button>
+      </div>
+    </header>
+    <section class="stage" aria-label="Three parallel 3D throws" id="flight">
+      <canvas id="gl" aria-hidden="true"></canvas>
+      <canvas id="marks" tabindex="0" aria-label="Orbit by dragging the scene. Drag an axe to scrub or a target to vary the shared distance. Double click to restore the camera."></canvas>
+    </section>
+    <footer>
+      <div id="readings" role="group" aria-label="Throw comparisons"></div>
+      <div id="transport" role="group" aria-label="Playback">
+        <button class="icon-button play" id="play" aria-label="Play" title="Play (Space)" data-icon="play"></button>
+        <div class="clock" id="clock"><output id="elapsed"></output> <span id="clock-unit">s</span></div>
+        <div class="track timeline">
+          <input type="range" min="0" max="10000" step="1" value="0" id="time" aria-label="Time">
+          <canvas id="ruler" aria-hidden="true"></canvas>
+          <div id="milestones"></div>
+          <button id="release" aria-label="Jump to release" title="Release"></button>
+        </div>
+        <div class="dropdown" id="rate-control">
+          <button id="playback-rate" aria-expanded="false" aria-controls="rate-menu" title="Playback speed"><span id="slowmo">0.2×</span><span data-icon="down"></span></button>
+          <div class="menu up" id="rate-menu" hidden>
+            <button data-rate="0.1">0.1×</button>
+            <button data-rate="0.2" aria-pressed="true">0.2×</button>
+            <button data-rate="0.5">0.5×</button>
+            <button data-rate="1">1×</button>
+            <button id="loop" aria-label="Loop" aria-pressed="false" title="Loop (L)">Loop</button>
+          </div>
+        </div>
+        <div id="alignment" role="group" aria-label="Compare at equal">
+          <button id="by-time" aria-pressed="true" title="Compare at equal time (D)">Time</button>
+          <button id="sync" aria-pressed="false" title="Match swing phase, then horizontal distance (D)">Distance</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+  <dialog id="notes" aria-labelledby="notes-title"></dialog>
+  <dialog id="force-view" aria-labelledby="forces-title"></dialog>
+  <div id="status" role="status" hidden></div>
+  <noscript>Enable JavaScript to run this WebAssembly simulation.</noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

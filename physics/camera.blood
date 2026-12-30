@@ -1,0 +1,122 @@
+namespace flight
+
+@derive(Copy)
+struct Point {
+    x: f64
+    y: f64
+    z: f64
+}
+
+fn xyz(x: f64, y: f64, z: f64) -> Point {
+    Point { x, y, z }
+}
+
+@derive(Copy)
+struct Pose {
+    origin: Point
+    size: f64
+    sine: f64
+    cosine: f64
+}
+
+fn Pose.new(origin: Point, size: f64, clockwise: f64) -> Pose {
+    let (sine, cosine) = std.f64.sin_cos(clockwise)
+    Pose { origin, size, sine, cosine }
+}
+
+fn Pose.world(p: Pose, v: Point) -> Point {
+    xyz(
+        p.origin.x + p.size * (v.x * p.cosine + v.y * p.sine),
+        p.origin.y + p.size * (v.y * p.cosine - v.x * p.sine),
+        p.origin.z + p.size * v.z,
+    )
+}
+
+struct Camera {
+    aim: Point
+    left: f64
+    top: f64
+    scale: f64
+    perspective: f64
+    sy: f64
+    cy: f64
+    sp: f64
+    cp: f64
+}
+
+fn Camera.new(aim: Point, left: f64, top: f64, scale: f64, yaw: f64, pitch: f64, perspective: f64) -> Camera {
+    let (sy, cy) = std.f64.sin_cos(yaw)
+    let (sp, cp) = std.f64.sin_cos(pitch)
+    Camera { aim, left, top, scale, perspective, sy, cy, sp, cp }
+}
+
+fn Camera.relative(c: Camera, world: Point) -> Point {
+    let x = world.x - c.aim.x
+    let y = world.y - c.aim.y
+    let z = world.z - c.aim.z
+    let across = c.cy * x + c.sy * z
+    let away = c.sy * x - c.cy * z
+    let up = c.cp * y + c.sp * away
+    let depth = c.cp * away - c.sp * y
+    xyz(across, up, depth)
+}
+
+fn Camera.screen(c: Camera, world: Point) -> Point {
+    let pos = c.relative(world)
+    let scale = c.scale / std.f64.max(0.001, 1.0 + c.perspective * pos.z)
+    xyz(c.left + pos.x * scale, c.top - pos.y * scale, pos.z)
+}
+
+/// Rotate a local mesh about its centre of mass, then project it to CSS pixels.
+/// The third component of each output vertex is depth, positive away from the camera.
+@export("project")
+pub fn project(
+    aim_x: f64, aim_y: f64, left: f64, top: f64, scale: f64,
+    yaw: f64, pitch: f64, perspective: f64,
+    x: f64, y: f64, z: f64, size: f64, clockwise: f64,
+    local: [f64], mut out: [f64],
+) -> u32 {
+    if local.len() % 3 != 0 || local.len() > out.len() { return 0 }
+    let camera = Camera.new(xyz(aim_x, aim_y, 0.0), left, top, scale, yaw, pitch, perspective)
+    let pose = Pose.new(xyz(x, y, z), size, clockwise)
+    for i in 0..(local.len() / 3) {
+        let start = 3 * i
+        let point = xyz(local[start], local[start + 1], local[start + 2])
+        let pixel = camera.screen(pose.world(point))
+        out[start] = pixel.x
+        out[start + 1] = pixel.y
+        out[start + 2] = pixel.z
+    }
+    local.len().to_u32()
+}
+
+priv fn Camera.clip(c: Camera, world: Point, width: f64, height: f64) -> [f64; 4] {
+    let p = c.relative(world)
+    let w = 1.0 + c.perspective * p.z
+    [
+        2.0 / width * (c.scale * p.x + c.left * w) - w,
+        2.0 / height * (c.scale * p.y - c.top * w) + w,
+        p.z / 48.0,
+        w,
+    ]
+}
+
+/// The same rigid transform used for labels, in column-major homogeneous coordinates for the GPU.
+@export("matrix")
+pub fn matrix(
+    aim_x: f64, aim_y: f64, left: f64, top: f64, scale: f64,
+    yaw: f64, pitch: f64, perspective: f64,
+    x: f64, y: f64, z: f64, size: f64, clockwise: f64,
+    width: f64, height: f64, mut out: [f32],
+) {
+    if out.len() < 16 { return }
+    let camera = Camera.new(xyz(aim_x, aim_y, 0.0), left, top, scale, yaw, pitch, perspective)
+    let pose = Pose.new(xyz(x, y, z), size, clockwise)
+    let translation = camera.clip(pose.origin, width, height)
+    let basis = [xyz(1.0, 0.0, 0.0), xyz(0.0, 1.0, 0.0), xyz(0.0, 0.0, 1.0)]
+    for i in 0..3u64 {
+        let corner = camera.clip(pose.world(basis[i]), width, height)
+        for j in 0..4u64 { out[i * 4 + j] = (corner[j] - translation[j]).to_f32() }
+    }
+    for j in 0..4u64 { out[12 + j] = translation[j].to_f32() }
+}

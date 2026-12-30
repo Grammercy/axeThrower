@@ -1,0 +1,30 @@
+{
+  "name": "axe-flight",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "wasm": "node scripts/build-wasm.mjs",
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "verify": "npm run wasm && npm test && npm run build && npm run test:browser && NO_GL=1 npm run test:browser",
+    "film": "npm run build && node scripts/film.mjs",
+    "comparison": "npm run export && node scripts/compare.mjs",
+    "export": "npm run build && node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/paper-mono": "^6.0.0",
+    "gl-matrix": "^3.4.4",
+    "lucide": "^1.96.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1",
+    "pngjs": "^7.0.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

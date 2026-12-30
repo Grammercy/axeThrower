@@ -1,0 +1,196 @@
+namespace flight
+
+priv const DEG: f64 = std.f64.PI / 180.0
+
+priv fn near(got: f64, want: f64) -> bool {
+    std.f64.abs(got - want) <= 1e-9 * std.f64.max(1.0, std.f64.abs(want))
+}
+
+priv fn linked(speed: f64, distance: f64, angle: f64) -> Throw {
+    Throw.new(Speed(speed), Distance(distance), Degrees(angle), Grip(DEFAULT_GRIP), .Linked)
+}
+
+priv fn fixed(speed: f64, distance: f64, angle: f64, rate: f64) -> Throw {
+    Throw.new(Speed(speed), Distance(distance), Degrees(angle), Grip(DEFAULT_GRIP), .Fixed(RadPerSec(rate)))
+}
+
+priv fn all_nan(out: [f64]) -> bool {
+    for x in out {
+        if !x.is_nan() { return false }
+    }
+    true
+}
+
+test "sample writes every value in the documented order" {
+    let out: [f64; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    sample(12.0, 4.0, 12.0, DEFAULT_GRIP, 0.0, 0.5, mut out)
+    let vx = 12.0 * std.f64.cos(12.0 * DEG)
+    let vy = 12.0 * std.f64.sin(12.0 * DEG)
+    let total = 4.0 / vx
+    let t = 0.5 * total
+    let omega = vx / (HAND_SWEEP * std.f64.cos(12.0 * DEG) + DEFAULT_GRIP)
+    let peak = vy / 9.81
+    assert near(out[0], t)
+    assert near(out[1], total)
+    assert near(out[2], 2.0)
+    assert near(out[3], RELEASE_HEIGHT + vy * t - 4.905 * t * t)
+    assert near(out[4], vx)
+    assert near(out[5], vy - 9.81 * t)
+    assert near(out[6], omega)
+    assert near(out[7], omega * t)
+    assert near(out[8], omega * total)
+    assert near(out[9], RELEASE_HEIGHT + vy * total - 4.905 * total * total)
+    assert near(out[10], 7.848)
+    assert near(out[11], omega / vx)
+    assert near(out[12], peak)
+    assert near(out[13], RELEASE_HEIGHT + vy * vy / (2.0 * 9.81))
+}
+
+test "linked spin makes exactly one turn at 5 degrees over 4 m at any speed" {
+    for speed in [8.0f64, 11.5, 18.0] {
+        let s = linked(speed, 4.0, 5.0).at(Fraction(1.0))
+        assert near(s.total_angle, std.f64.TAU)
+        assert near(s.angle, std.f64.TAU)
+    }
+}
+
+test "linked spin grows with speed while rotation per horizontal metre stays fixed" {
+    let slow = linked(8.0, 4.0, 5.0).at(Fraction(0.0))
+    let fast = linked(16.0, 4.0, 5.0).at(Fraction(0.0))
+    assert near(fast.angular_speed, 2.0 * slow.angular_speed)
+    assert near(slow.radians_per_metre, std.f64.TAU / 4.0)
+    assert near(fast.radians_per_metre, slow.radians_per_metre)
+}
+
+test "fixed spin keeps its rate so faster throws turn less before the target" {
+    let slow = fixed(8.0, 4.0, 12.0, 10.0).at(Fraction(1.0))
+    let fast = fixed(16.0, 4.0, 12.0, 10.0).at(Fraction(1.0))
+    assert slow.angular_speed == 10.0 && fast.angular_speed == 10.0
+    assert near(slow.total_angle, 10.0 * slow.total)
+    assert near(fast.total_angle, 0.5 * slow.total_angle)
+    assert near(slow.radians_per_metre, 10.0 / slow.vx)
+    assert near(fast.radians_per_metre, 10.0 / fast.vx)
+}
+
+test "fixed spin at the linked rate matches linked spin" {
+    let rate = linked(13.0, 3.0, 15.0).at(Fraction(0.0)).angular_speed
+    let a = linked(13.0, 3.0, 15.0).at(Fraction(0.7))
+    let b = fixed(13.0, 3.0, 15.0, rate).at(Fraction(0.7))
+    assert near(a.angle, b.angle) && near(a.total_angle, b.total_angle)
+    assert near(a.radians_per_metre, b.radians_per_metre)
+}
+
+test "steeper release slows horizontal travel and adds linked turns" {
+    let low = linked(12.0, 4.0, 8.0).at(Fraction(1.0))
+    let high = linked(12.0, 4.0, 20.0).at(Fraction(1.0))
+    assert near(high.total / low.total, std.f64.cos(8.0 * DEG) / std.f64.cos(20.0 * DEG))
+    assert high.vx < low.vx
+    assert near(high.total_angle, 4.0 / (HAND_SWEEP * std.f64.cos(20.0 * DEG) + DEFAULT_GRIP))
+}
+
+test "distance scales flight time and the axe reaches the target plane" {
+    let near_plane = linked(10.0, 2.0, 12.0).at(Fraction(1.0))
+    let far_plane = linked(10.0, 5.0, 12.0).at(Fraction(1.0))
+    assert near(near_plane.x, 2.0) && near(far_plane.x, 5.0)
+    assert near(far_plane.total, 2.5 * near_plane.total)
+    assert near(far_plane.total_angle, 2.5 * near_plane.total_angle)
+}
+
+test "gravity bends the path while horizontal speed stays constant" {
+    let th = linked(14.0, 5.0, 16.0)
+    let start = th.at(Fraction(0.0))
+    let end = th.at(Fraction(1.0))
+    assert start.height == RELEASE_HEIGHT && start.x == 0.0 && start.elapsed == 0.0
+    assert start.vx == end.vx
+    assert near((start.vy - end.vy) / end.total, 9.81)
+    assert near(start.gravity_force, 0.80 * 9.81)
+    let mid = th.at(Fraction(0.5))
+    assert near(start.height + end.height - 2.0 * mid.height, -9.81 * mid.elapsed * mid.elapsed)
+}
+
+test "mechanical energy is conserved along the flight" {
+    let th = fixed(9.0, 5.0, 20.0, 7.0)
+    let start = th.at(Fraction(0.0))
+    let energy0 = 0.5 * 0.80 * (start.vx * start.vx + start.vy * start.vy) + 0.80 * 9.81 * start.height
+    for f in [0.1f64, 0.33, 0.5, 0.9, 1.0] {
+        let s = th.at(Fraction(f))
+        let energy = 0.5 * 0.80 * (s.vx * s.vx + s.vy * s.vy) + 0.80 * 9.81 * s.height
+        assert near(energy, energy0)
+    }
+}
+
+test "peak is the apex when the axe tops out before the target" {
+    let th = linked(8.0, 5.0, 20.0)
+    let s = th.at(Fraction(0.0))
+    let vy = 8.0 * std.f64.sin(20.0 * DEG)
+    assert s.peak_time < s.total
+    assert near(s.peak_time, vy / 9.81)
+    assert near(s.peak_height, RELEASE_HEIGHT + vy * vy / (2.0 * 9.81))
+    let at_peak = th.at(Fraction(s.peak_time / s.total))
+    assert std.f64.abs(at_peak.vy) < 1e-12
+    assert near(at_peak.height, s.peak_height)
+}
+
+test "peak is the target when the axe is still rising there" {
+    let s = linked(18.0, 2.0, 8.0).at(Fraction(0.25))
+    assert s.peak_time == s.total
+    assert s.peak_height == s.height_at_target
+    assert s.peak_height > s.height
+}
+
+test "peak is the release when the axe leaves the hand moving down" {
+    let th = linked(16.0, 4.0, -10.0)
+    let s = th.at(Fraction(0.5))
+    assert s.vy < 0.0
+    assert s.peak_time == 0.0 && s.peak_height == RELEASE_HEIGHT
+    assert s.height < s.peak_height && s.height_at_target < s.height
+}
+
+test "the slowest, flattest, longest throw still clears the ground" {
+    let s = linked(8.0, 5.0, 0.0).at(Fraction(1.0))
+    assert s.height_at_target > 0.0 && s.height_at_target < 1.5
+    assert s.vy < 0.0
+}
+
+test "sample accepts every boundary of the input ranges" {
+    let out: [f64; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for speed in [8.0f64, 18.0] {
+        for distance in [2.0f64, 5.0] {
+            for angle in [LOWEST_ANGLE, 0.0, HIGHEST_ANGLE] {
+                for f in [0.0f64, 1.0] {
+                    sample(speed, distance, angle, DEFAULT_GRIP, 0.0, f, mut out)
+                    for x in out { assert x.is_finite() }
+                    assert near(out[2], f * distance)
+                }
+            }
+        }
+    }
+}
+
+test "sample fills out with NaN for each bad argument" {
+    let out: [f64; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let bad: Vec<(f64, f64, f64, f64, f64)> = [
+        (7.99, 4.0, 12.0, 0.0, 0.5), (18.01, 4.0, 12.0, 0.0, 0.5), (nan, 4.0, 12.0, 0.0, 0.5),
+        (12.0, 1.99, 12.0, 0.0, 0.5), (12.0, 5.01, 12.0, 0.0, 0.5), (12.0, inf, 12.0, 0.0, 0.5),
+        (12.0, 4.0, LOWEST_ANGLE - 0.01, 0.0, 0.5), (12.0, 4.0, HIGHEST_ANGLE + 0.01, 0.0, 0.5), (12.0, 4.0, nan, 0.0, 0.5),
+        (12.0, 4.0, 12.0, -1.0, 0.5), (12.0, 4.0, 12.0, inf, 0.5), (12.0, 4.0, 12.0, nan, 0.5),
+        (12.0, 4.0, 12.0, 0.0, -0.01), (12.0, 4.0, 12.0, 0.0, 1.01), (12.0, 4.0, 12.0, 0.0, nan),
+    ]
+    for (speed, distance, angle, spin, f) in bad {
+        sample(12.0, 4.0, 12.0, DEFAULT_GRIP, 0.0, 0.5, mut out)
+        assert !all_nan(out)
+        sample(speed, distance, angle, DEFAULT_GRIP, spin, f, mut out)
+        assert all_nan(out)
+    }
+}
+
+test "sample fills a short buffer with NaN and leaves extra slots alone" {
+    let short: [f64; 13] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    sample(12.0, 4.0, 12.0, DEFAULT_GRIP, 0.0, 0.5, mut short)
+    assert all_nan(short)
+    let long: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+    sample(12.0, 4.0, 12.0, DEFAULT_GRIP, 0.0, 0.5, mut long)
+    assert near(long[2], 2.0) && long[14] == -1.0
+}

@@ -1,0 +1,223 @@
+namespace flight
+
+priv const SAMPLE_RATE: f64 = 24000.0
+
+@derive(Copy)
+priv struct Noise {
+    seed: u32
+}
+
+@overflow(wrap)
+priv fn Noise.white(mut noise: Noise) -> f64 {
+    noise.seed = noise.seed * 1664525 + 1013904223
+    noise.seed.to_f64() / 2147483648.0 - 1.0
+}
+
+priv fn hill(x: f64) -> f64 {
+    1.0 / (1.0 + x * x)
+}
+
+priv fn sample_level(x: f64) -> f32 {
+    (x / std.f64.sqrt(1.0 + 1.25 * x * x)).to_f32()
+}
+
+/// Two moving bands of air. Most energy passes the listener at release.
+/// The blade and handle present their broad faces twice per revolution.
+priv fn flight_sound(mut noise: Noise, speed: f64, rotation: f64, mut out: [f32]) {
+    let length = std.f64.max(1.0, out.len().to_f64() - 1.0)
+    let low = 0.0f64
+    let floor = 0.0f64
+    let core = 0.0f64
+    let mid = 0.0f64
+    let edge = 0.0f64
+    let veil = 0.0f64
+    let flicker = 0.0f64
+    let breath = 0.0f64
+    let tilt = 0.23 * noise.white()
+    // Advance the projected area of the turning axe without one trig call per sample.
+    let (s, c) = std.f64.sin_cos(2.0 * (0.68 + tilt))
+    let (ds, dc) = std.f64.sin_cos(2.0 * rotation / length)
+    for i in 0..out.len() {
+        let u = i.to_f64() / length
+        let open = 0.5 * (1.0 - c)
+        let prev = s
+        s = s * dc + c * ds
+        c = c * dc - prev * ds
+        let passing = hill((u - 0.145) * 12.7)
+        let rise = std.f64.min(1.0, u * 12.0)
+        let fall = std.f64.min(1.0, (1.0 - u) * 7.0)
+        let v = (0.055 + 0.0042 * speed + 0.049 * open) * (0.50 + 0.42 * passing + 0.48 * (1.0 - u))
+        let x = noise.white()
+        core += v * (x - core)
+        low += v * 0.55 * (core - low)
+        floor += 0.034 * (low - floor)
+        mid += v * 1.74 * (x - mid)
+        edge += (0.28 + 0.14 * open) * (x - edge)
+        veil += 0.17 * (edge - veil)
+        flicker += 0.0017 * (x - flicker)
+        breath += 0.00042 * (x - breath)
+        let turbulence = 1.0 + 4.9 * flicker + 9.8 * breath
+        let air = 1.72 * (low - floor) + 0.158 * (mid - low) + (0.018 + 0.035 * open) * (edge - veil)
+        let body = 0.096 + 0.51 * open * open + 0.26 * passing
+        let strength = (0.27 + 0.019 * speed) * (1.0 - 0.52 * u) * body
+        out[i] = sample_level(air * turbulence * strength * rise * rise * fall)
+    }
+}
+
+priv fn sleeve(mut noise: Noise, mut out: [f32]) {
+    let length = std.f64.max(1.0, out.len().to_f64() - 1.0)
+    let smooth = 0.0f64
+    let body = 0.0f64
+    let edge = 0.0f64
+    let lining = 0.0f64
+    let grain = 0.0f64
+    let flutter = 0.0f64
+    let drag = 0.0f64
+    let fold = 0.48 + 0.11 * noise.white()
+    let snap = 0.75 + 0.06 * noise.white()
+    for i in 0..out.len() {
+        let u = i.to_f64() / length
+        let x = noise.white()
+        let y = noise.white()
+        smooth += 0.092 * (x - smooth)
+        body += 0.035 * (smooth - body)
+        edge += 0.53 * (x - edge)
+        grain += 0.038 * (y - grain)
+        flutter += 0.0031 * (y - flutter)
+        drag += 0.00078 * (y - drag)
+        let fabric = (smooth - body) + 0.029 * (edge - smooth)
+        let weave = 1.0 + 2.4 * grain + 7.6 * flutter + 8.3 * drag
+        lining += 0.14 * (smooth - lining)
+        let folds = 0.21 * hill((u - 0.27) * 19.0) + 0.42 * hill((u - fold) * 9.0) + 0.91 * hill((u - snap) * 16.0)
+        let pull = 2.4 * (lining - body) * hill((u - snap + 0.08) * 9.0)
+        out[i] = sample_level(0.25 * (fabric * weave * folds + pull) * u * (1.0 - u) * 4.0)
+    }
+}
+
+/// One damped vibration excited by each contact pulse. Duration is its decay time in seconds.
+@derive(Copy)
+priv struct Mode {
+    a: f64
+    b: f64
+    gain: f64
+    x: f64
+    y: f64
+}
+
+priv fn mode(hz: f64, duration: f64, amplitude: f64) -> Mode {
+    let (s, c) = std.f64.sin_cos(std.f64.TAU * hz / SAMPLE_RATE)
+    let radius = std.f64.exp(-1.0 / (SAMPLE_RATE * duration))
+    Mode { a: 2.0 * c * radius, b: radius * radius, gain: amplitude * s, x: 0.0, y: 0.0 }
+}
+
+priv fn Mode.tick(mut m: Mode, pulse: f64) -> f64 {
+    let next = m.a * m.x - m.b * m.y + m.gain * pulse
+    m.y = m.x
+    m.x = next
+    next
+}
+
+priv fn plant(mut noise: Noise, mut out: [f32]) {
+    let pitch = 1.0 + 0.073 * noise.white()
+    let heel = mode(108.0 * pitch, 0.023, 0.24)
+    let shoe = mode(214.0 * pitch, 0.012, 0.19)
+    let below = 0.0f64
+    let low = 0.0f64
+    let edge = 0.0f64
+    let dust = 0.0f64
+    let toe = 0.038 + noise.white() * 0.008
+    for i in 0..out.len() {
+        let t = i.to_f64() / SAMPLE_RATE
+        let x = noise.white()
+        let y = noise.white()
+        low += 0.087 * (x - low)
+        below += 0.032 * (low - below)
+        edge += 0.42 * (x - edge)
+        dust += 0.017 * (y - dust)
+        let sole = hill((t - 0.007) * 140.0) + 0.38 * hill((t - toe) * 97.0)
+        let brush = (edge - low) * (0.14 + 0.43 * dust) * hill((t - 0.018) * 57.0)
+        let pulse = if i == 1 { 0.78 } else { 0.086 * y * sole }
+        let sound = heel.tick(pulse) + shoe.tick(pulse) + 1.68 * sole * (low - below) + brush
+        out[i] = sample_level(sound * std.f64.min(1.0, t * 620.0) * std.f64.min(1.0, std.f64.max(0.0, (0.239 - t) * 18.0)))
+    }
+}
+
+priv fn strike(mut noise: Noise, speed: f64, rotation: f64, mut out: [f32]) {
+    let alignment = std.f64.max(0.0, std.f64.cos(rotation))
+    let cutting = alignment * alignment * alignment * alignment
+    let grain = 1.0 + 0.093 * noise.white()
+    let body = mode(119.0 * grain, 0.030, 0.46)
+    let plank = mode(184.0 * grain, 0.029, 0.23)
+    let mount = mode(82.0 * (1.0 + 0.08 * noise.white()), 0.046, 0.182)
+    let block = mode(307.0 * grain, 0.020, 0.27)
+    let knot = mode(446.0 * grain, 0.013, 0.22)
+    let handle = mode(747.0 * (1.0 + 0.14 * noise.white()), 0.008, 0.179)
+    let split = mode(1136.0 * grain, 0.006, 0.16)
+    let bite = mode(1805.0 * grain, 0.006, 0.132)
+    let steel = mode(2420.0 * (1.0 + 0.03 * noise.white()), 0.023, 0.028 * cutting)
+    let tick = mode(4134.0 * (1.0 + 0.04 * noise.white()), 0.015, 0.046 * cutting)
+    let clink = mode(1228.0 * (1.0 + 0.02 * noise.white()), 0.023, 0.027 * cutting)
+
+    // The edge bites, the head stops, then the plank and loose fibres move.
+    let chips = (54.0 + 21.0 * noise.white()).to_u64()
+    let stop = (147.0 + 35.0 * noise.white()).to_u64()
+    let rattle = (327.0 + 76.0 * noise.white()).to_u64()
+    let flex = (550.0 + 107.0 * noise.white()).to_u64()
+    let bark = (893.0 + 96.0 * noise.white()).to_u64()
+    let wood = (1504.0 + 132.0 * noise.white()).to_u64()
+    let force = 0.46 + 0.031 * speed
+    let creak = 0.0f64
+    let grain_noise = 0.0f64
+    let fiber = 0.0f64
+    let shift = 0.0f64
+    let edge = 0.0f64
+    let body_noise = 0.0f64
+    let rumble = 0.0f64
+    let scrape = 0.0f64
+    let splinter = 0.0f64
+    let load = 0.0f64
+    for i in 0..out.len() {
+        let x = noise.white()
+        let y = noise.white()
+        let tap = if i == 1 { 1.0 }
+            else if i == chips { -0.45 }
+            else if i == stop { 0.64 }
+            else if i == rattle { -0.34 }
+            else { 0.0 }
+        let late = if i == flex { 0.53 }
+            else if i == bark { 0.34 }
+            else if i == wood { 0.19 }
+            else { 0.0 }
+        creak = creak * 0.985 + late
+        scrape = scrape * 0.994 + std.f64.abs(tap)
+        splinter = splinter * 0.984 + std.f64.abs(tap)
+        load = load * 0.9973 + std.f64.abs(tap)
+        grain_noise += 0.02 * (y - grain_noise)
+        fiber += 0.34 * (x - fiber)
+        shift += 0.053 * (x - shift)
+        body_noise += 0.127 * (x - body_noise)
+        rumble += 0.032 * (body_noise - rumble)
+        edge += 0.71 * (x - edge)
+        let pressure = tap + 0.035 * load * y
+        let impulse = tap + 0.13 * (scrape + creak) * x
+        let bass = body.tick(pressure) + mount.tick(pressure) + plank.tick(pressure)
+        let timber = block.tick(impulse) + knot.tick(impulse) + handle.tick(impulse)
+        let chip_noise = (edge - body_noise) * (0.39 + 0.57 * cutting) * (splinter + creak)
+        let snap = split.tick(impulse) + bite.tick(impulse) + steel.tick(impulse) + tick.tick(impulse) + clink.tick(impulse)
+        let weight = 0.83 * (body_noise - rumble) * load
+        let rasp = (fiber - shift) * (1.0 + 4.7 * grain_noise) * (0.31 * load + 0.79 * creak)
+        let v = force * (bass + timber + snap + chip_noise + weight + rasp)
+        out[i] = sample_level(v * std.f64.min(1.0, i.to_f64() * 0.67))
+    }
+}
+
+/// Dry mono stems at 24 kHz. Air and fabric follow the slowed motion.
+/// Foot and wood transients retain their duration at every playback rate.
+@export("sound")
+pub fn sound(effect: u32, speed: f64, rotation: f64, seed: u32, mut out: [f32]) {
+    let noise = Noise { seed }
+    if effect == 0 { flight_sound(mut noise, speed, rotation, mut out) }
+    else if effect == 1 { strike(mut noise, speed, rotation, mut out) }
+    else if effect == 2 { plant(mut noise, mut out) }
+    else { sleeve(mut noise, mut out) }
+}

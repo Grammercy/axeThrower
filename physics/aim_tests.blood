@@ -1,0 +1,82 @@
+namespace flight
+
+/// Height of the first contact above the bullseye, or NaN unless it lands on the board.
+priv fn landing(speed: f64, distance: f64, angle: f64, grip: f64, spin: f64) -> f64 {
+    let .Some(th) = release(speed, distance, angle, grip, spin) else { return std.f64.NAN }
+    let .Some(hit) = Hull.axe().strike(th.at(Fraction(0.0)), distance) else { return std.f64.NAN }
+    if hit.point.y <= 0.0 { return std.f64.NAN }
+    hit.point.y - BOARD_HEIGHT
+}
+
+test "linked throws from 8 to 18 m/s land on the bullseye at the default range and grip" {
+    for i in 0..=20u64 {
+        let speed = 8.0 + 0.5 * i.to_f64()
+        assert std.f64.abs(landing(speed, 4.0, aim(speed, 4.0, DEFAULT_GRIP, 0.0), DEFAULT_GRIP, 0.0)) < 0.0001
+    }
+}
+
+test "between whole steps the blade vertex spacing limits the default landing to 11 mm" {
+    for i in 0..=200u64 {
+        let speed = 8.0 + 0.05 * i.to_f64()
+        assert std.f64.abs(landing(speed, 4.0, aim(speed, 4.0, DEFAULT_GRIP, 0.0), DEFAULT_GRIP, 0.0)) < 0.0115
+    }
+}
+
+test "faster throws need lower release angles and the fastest aim down" {
+    let slow = aim(8.0, 4.0, DEFAULT_GRIP, 0.0)
+    let mid = aim(12.0, 4.0, DEFAULT_GRIP, 0.0)
+    let fast = aim(16.0, 4.0, DEFAULT_GRIP, 0.0)
+    assert slow > 10.0 && mid > 0.0 && mid < slow && fast < 0.0
+}
+
+test "every supported range, grip and spin is aimed into the board" {
+    for distance in [2.0f64, 3.0, 4.0, 5.0] {
+        for grip in [0.15f64, DEFAULT_GRIP, 0.30] {
+            for speed in [8.0f64, 13.0, 18.0] {
+                for spin in [0.0f64, 12.0, 30.0] {
+                    let angle = aim(speed, distance, grip, spin)
+                    assert angle >= LOWEST_ANGLE && angle <= HIGHEST_ANGLE
+                    assert std.f64.abs(landing(speed, distance, angle, grip, spin)) < BOARD_RADIUS
+                }
+            }
+        }
+    }
+}
+
+test "when the handle and blade trade the first contact, no nearby angle lands closer" {
+    for (speed, distance, grip, spin) in [(8.5f64, 2.5f64, 0.225f64, 20.0f64), (8.5, 5.0, 0.175, 0.0)] {
+        let angle = aim(speed, distance, grip, spin)
+        let best = std.f64.abs(landing(speed, distance, angle, grip, spin))
+        assert best > 0.1
+        for i in 0..=100u64 {
+            let near = landing(speed, distance, angle - 1.0 + 0.02 * i.to_f64(), grip, spin)
+            assert near.is_nan() || std.f64.abs(near) >= best - 0.001
+        }
+    }
+}
+
+test "a downward release leaves the stroke with the flight's velocity" {
+    let angle = aim(18.0, 2.0, DEFAULT_GRIP, 0.0)
+    assert angle < -5.0
+    let .Some(th) = release(18.0, 2.0, angle, DEFAULT_GRIP, 0.0) else { assert false; return }
+    let s = th.at(Fraction(0.0))
+    let step = 0.0000001
+    let pose: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    stroke(18.0, angle, DEFAULT_GRIP, 0.0, -step, mut pose)
+    assert std.f64.abs(-pose[3] / step - s.vx) < 0.001
+    assert std.f64.abs((s.height - pose[4]) / step - s.vy) < 0.001
+}
+
+test "aim returns NaN for each bad argument" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let bad: Vec<(f64, f64, f64, f64)> = [
+        (7.99, 4.0, DEFAULT_GRIP, 0.0), (18.01, 4.0, DEFAULT_GRIP, 0.0), (nan, 4.0, DEFAULT_GRIP, 0.0), (inf, 4.0, DEFAULT_GRIP, 0.0),
+        (12.0, 1.99, DEFAULT_GRIP, 0.0), (12.0, 5.01, DEFAULT_GRIP, 0.0), (12.0, nan, DEFAULT_GRIP, 0.0),
+        (12.0, 4.0, 0.149, 0.0), (12.0, 4.0, 0.301, 0.0), (12.0, 4.0, nan, 0.0),
+        (12.0, 4.0, DEFAULT_GRIP, -1.0), (12.0, 4.0, DEFAULT_GRIP, inf), (12.0, 4.0, DEFAULT_GRIP, nan),
+    ]
+    for (speed, distance, grip, spin) in bad {
+        assert aim(speed, distance, grip, spin).is_nan()
+    }
+}

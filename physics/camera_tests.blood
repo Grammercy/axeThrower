@@ -1,0 +1,19 @@
+namespace flight
+
+test "in side view the axe spins clockwise around its moving centre" {
+    let local: [f64; 9] = [0.0, 0.0, 0.0, 0.0, -0.4, 0.0, 0.1, 0.0, 0.0]
+    let out = local
+    let written = project(2.0, 1.0, 300.0, 200.0, 100.0, 0.0, 0.0, 0.0, 3.0, 1.5, 0.0, 1.0, std.f64.PI / 2.0, local, mut out)
+    assert written == 9
+    assert out[0] == 400.0 && out[1] == 150.0
+    assert out[3] == 360.0 && out[4] == 150.0
+    assert out[6] == 400.0 && out[7] == 160.0
+}
+
+test "perspective shrinks distant geometry and respects camera orbit" {
+    let perspective = Camera.new(xyz(0.0, 0.0, 0.0), 0.0, 0.0, 100.0, 0.0, 0.0, 0.1)
+    assert perspective.screen(xyz(1.0, 0.0, -10.0)).x == 50.0
+    let orbit = Camera.new(xyz(0.0, 0.0, 0.0), 0.0, 0.0, 100.0, std.f64.PI / 2.0, 0.0, 0.0)
+    assert orbit.screen(xyz(0.0, 0.0, 1.0)).x == 100.0
+    assert orbit.screen(xyz(1.0, 0.0, 0.0)).z == 1.0
+}

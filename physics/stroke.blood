@@ -1,0 +1,127 @@
+namespace flight
+
+priv fn cubic(t: f64, start: f64, stop: f64, a: f64, b: f64, va: f64, vb: f64) -> f64 {
+    let span = stop - start
+    let f = std.f64.clamp((t - start) / span, 0.0, 1.0)
+    let back = 1.0 - f
+    a + f * f * (3.0 - 2.0 * f) * (b - a) + f * back * span * (back * va - f * vb)
+}
+
+priv fn ramp(t: f64, start: f64, stop: f64) -> f64 {
+    ease(std.f64.clamp((t - start) / (stop - start), 0.0, 1.0))
+}
+
+@derive(Copy)
+struct GripPose {
+    x: f64
+    y: f64
+    turn: f64
+}
+
+priv fn pose_at(x: f64, y: f64, turn: f64) -> GripPose {
+    GripPose { x, y, turn }
+}
+
+priv fn blend_pose(t: f64, start: f64, stop: f64, a: GripPose, b: GripPose, va: GripPose, vb: GripPose) -> GripPose {
+    pose_at(
+        cubic(t, start, stop, a.x, b.x, va.x, vb.x),
+        cubic(t, start, stop, a.y, b.y, va.y, vb.y),
+        cubic(t, start, stop, a.turn, b.turn, va.turn, vb.turn),
+    )
+}
+
+/// At upright release each radian of axe rotation moves the grip dx forward.
+/// The rigid handle adds another grip length to the centre's travel per radian.
+fn release_tangent(speed: Speed, angle: Degrees, grip: Grip, spin: Spin) -> GripPose {
+    let (sin, cos) = std.f64.sin_cos(angle * std.f64.PI / 180.0)
+    let dx = HAND_SWEEP * cos
+    match spin {
+        .Linked => {
+            let rate = speed * cos / (dx + grip)
+            pose_at(dx * rate, speed * sin, rate)
+        },
+        .Fixed(rate) => pose_at(speed * cos - grip * rate, speed * sin, rate),
+    }
+}
+
+priv fn swing(t: f64, at_release: GripPose) -> GripPose {
+    let still = pose_at(0.0, 0.0, 0.0)
+    let ready = pose_at(-0.266, 1.742, -0.451)
+    let load = pose_at(-1.034, 1.864, -1.92)
+    let reach = pose_at(-0.687, 1.922, -1.58)
+    let drive = pose_at(-0.245, 1.737, -0.64)
+    let loose = pose_at(0.0, HAND_HEIGHT, 0.0)
+    let follow = pose_at(0.138, 1.623, 0.49)
+    let settle = pose_at(0.062, 1.052, 1.26)
+    let at_load = pose_at(0.0, 0.73, -1.75)
+    let at_reach = pose_at(4.74, -1.38, 8.5)
+    let at_drive = pose_at(6.12, -1.96, 16.1)
+    let at_follow = pose_at(1.76, -4.75, 6.48)
+    if t < -0.26 { return blend_pose(t, -0.55, -0.26, ready, load, still, at_load) }
+    if t < -0.12 { return blend_pose(t, -0.26, -0.12, load, reach, at_load, at_reach) }
+    if t < -0.04 { return blend_pose(t, -0.12, -0.04, reach, drive, at_reach, at_drive) }
+    if t < 0.0 { return blend_pose(t, -0.04, 0.0, drive, loose, at_drive, at_release) }
+    if t < 0.041 { return blend_pose(t, 0.0, 0.041, loose, follow, at_release, at_follow) }
+    blend_pose(t, 0.041, 0.245, follow, settle, at_follow, still)
+}
+
+/// Hand pose, centre of the held axe, and body motion for the skinning rig.
+/// Time is signed relative to release. The flight solver takes over at zero.
+@export("stroke")
+pub fn stroke(speed: f64, angle: f64, grip: f64, fixed_spin: f64, seconds: f64, mut out: [f64]) {
+    if out.len() < 15 { return }
+    let .Some(v) = Speed.check(speed) else { return }
+    let .Some(a) = Degrees.check(angle) else { return }
+    let .Some(length) = Grip.check(grip) else { return }
+    let .Some(spin) = spin_mode(fixed_spin) else { return }
+    let end = release_tangent(v, a, length, spin)
+    let tempo = speed / 10.0
+    let t = seconds * tempo
+    let tangent = pose_at(end.x / tempo, end.y / tempo, end.turn / tempo)
+    let p = swing(t, tangent)
+    let (sin, cos) = std.f64.sin_cos(p.turn)
+    let wind = ramp(t, -0.55, -0.255)
+    let stride = ramp(t, -0.36, -0.082)
+    let hips = ramp(t, -0.285, 0.087)
+    let drive = ramp(t, -0.169, 0.108)
+    let finish = ramp(t, 0.025, 0.245)
+    let values = [
+        p.x, p.y, p.turn, p.x + grip * sin, p.y + grip * cos,
+        -0.722 - 0.086 * wind + 0.287 * hips + 0.022 * finish,
+        0.93 - 0.045 * stride - 0.018 * drive + 0.012 * finish,
+        -0.09 - 0.22 * wind + 0.53 * hips,
+        -0.15 - 0.54 * wind + 1.035 * drive,
+        0.045 - 0.163 * wind + 0.27 * drive + 0.171 * finish,
+        stride, ramp(t, -0.006, 0.053), ramp(t, 0.001, 0.173),
+        end.x, end.y,
+    ]
+    for i in 0..values.len() { out[i] = values[i] }
+    if out.len() < 20 { return }
+    let dt = 0.00001
+    let lo = swing(t - dt, tangent)
+    let hi = swing(t + dt, tangent)
+    let factor = tempo / (2.0 * dt)
+    let hand_x = if t == 0.0 { values[13] } else { factor * (hi.x - lo.x) }
+    let hand_y = if t == 0.0 { values[14] } else { factor * (hi.y - lo.y) }
+    let rate = if t == 0.0 { end.turn } else { factor * (hi.turn - lo.turn) }
+    out[15] = hand_x
+    out[16] = hand_y
+    out[17] = hand_x + rate * grip * cos
+    out[18] = hand_y - rate * grip * sin
+    out[19] = rate
+}
+
+test "hand plus rotation gives the actual outgoing velocity at the instant of release" {
+    for speed in [8.0f64, 10.0, 18.0] {
+        for grip in [0.15f64, DEFAULT_GRIP, 0.30] {
+            let .Some(th) = release(speed, 4.0, 5.0, grip, 0.0) else { assert false; return }
+            let s = th.at(Fraction(0.0))
+            let step = 0.0000001
+            let pose: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            stroke(speed, 5.0, grip, 0.0, -step, mut pose)
+            assert std.f64.abs(-pose[3] / step - s.vx) < 0.001
+            assert std.f64.abs((s.height - pose[4]) / step - s.vy) < 0.001
+            assert std.f64.abs(-pose[2] / step - s.angular_speed) < 0.001
+        }
+    }
+}

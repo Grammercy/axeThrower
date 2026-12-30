@@ -1,0 +1,5 @@
+Package {
+    name: "flight"
+    caps: []
+    ffi: Ffi { symbols: ["sample", "snapshot", "contact", "aim", "project", "axe", "sound", "track", "boom", "matrix", "stroke", "raster"] }
+}
